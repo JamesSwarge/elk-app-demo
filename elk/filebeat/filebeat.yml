@@ -1,0 +1,51 @@
+# ═══════════════════════════════════════════
+# Filebeat Configuration
+# Collects Docker container logs from APISIX & Keycloak
+# ═══════════════════════════════════════════
+
+filebeat.autodiscover:
+  providers:
+    - type: docker
+      hints.enabled: true
+      templates:
+        # ── APISIX logs ──
+        - condition:
+            contains:
+              docker.container.name: "apisix"
+          config:
+            - type: container
+              paths:
+                - "/var/lib/docker/containers/${data.docker.container.id}/*.log"
+              fields:
+                service.name: "apisix-gateway"
+              fields_under_root: true
+              processors:
+                - decode_json_fields:
+                    fields: ["message"]
+                    target: ""
+                    overwrite_keys: true
+                    add_error_key: true
+
+        # ── Keycloak logs ──
+        - condition:
+            contains:
+              docker.container.name: "keycloak"
+          config:
+            - type: container
+              paths:
+                - "/var/lib/docker/containers/${data.docker.container.id}/*.log"
+              fields:
+                service.name: "keycloak-auth"
+              fields_under_root: true
+              processors:
+                - decode_json_fields:
+                    fields: ["message"]
+                    target: ""
+                    overwrite_keys: true
+                    add_error_key: true
+
+output.logstash:
+  hosts: ["logstash:5044"]
+
+logging.level: info
+logging.to_stderr: true

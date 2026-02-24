@@ -1,0 +1,55 @@
+# ═══════════════════════════════════════════
+# Elastic APM Server Configuration
+# ═══════════════════════════════════════════
+
+apm-server:
+  host: "0.0.0.0:8200"
+
+  # RUM (Real User Monitoring) for frontend
+  rum:
+    enabled: true
+    allow_origins: ["*"]
+    allow_headers: ["Content-Type", "x-correlation-id", "x-request-id"]
+
+  # Instrumentation
+  instrumentation:
+    enabled: true
+
+  # Auth (disabled for development)
+  auth:
+    anonymous:
+      enabled: true
+      allow_agent: ["rum-js", "js-base", "nodejs", "python", "ruby", "dotnet", "go", "java"]
+      allow_service: []
+      rate_limit:
+        event_limit: 300
+        ip_limit: 1000
+
+# Output to Elasticsearch
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  indices:
+    - index: "apm-%{[observer.version]}-onboarding-%{+yyyy.MM.dd}"
+      when.contains:
+        processor.event: "onboarding"
+    - index: "apm-%{[observer.version]}-error-%{+yyyy.MM.dd}"
+      when.contains:
+        processor.event: "error"
+    - index: "apm-%{[observer.version]}-transaction-%{+yyyy.MM.dd}"
+      when.contains:
+        processor.event: "transaction"
+    - index: "apm-%{[observer.version]}-span-%{+yyyy.MM.dd}"
+      when.contains:
+        processor.event: "span"
+    - index: "apm-%{[observer.version]}-metric-%{+yyyy.MM.dd}"
+      when.contains:
+        processor.event: "metric"
+
+# Kibana
+kibana:
+  enabled: true
+  host: "http://kibana:5601"
+
+# Logging
+logging.level: info
+logging.to_stderr: true

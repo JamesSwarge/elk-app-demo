@@ -1,0 +1,111 @@
+# ═══════════════════════════════════════════════════════════════════
+# Blue-Green Deployment Override
+# Usage: docker compose -f docker-compose.yml -f docker-compose.blue-green.yml up -d
+#
+# Strategy:
+# 1. Deploy "green" versions alongside existing "blue"
+# 2. Verify green services are healthy
+# 3. Switch APISIX routes from blue → green
+# 4. Tear down blue services
+# ═══════════════════════════════════════════════════════════════════
+
+services:
+
+  # ── GREEN: SMS Service v2 ──
+  sms-service-green:
+    build:
+      context: .
+      dockerfile: services/sms-service/Dockerfile
+    container_name: sms-service-green
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3001
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      service.name: "sms-service"
+      service.version: "2.0.0"
+      deployment.color: "green"
+
+  # ── GREEN: WhatsApp Service v2 ──
+  whatsapp-service-green:
+    build:
+      context: .
+      dockerfile: services/whatsapp-service/Dockerfile
+    container_name: whatsapp-service-green
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3002
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      service.name: "whatsapp-service"
+      service.version: "2.0.0"
+      deployment.color: "green"
+
+  # ── GREEN: Transaction Service v2 ──
+  transaction-service-green:
+    build:
+      context: .
+      dockerfile: services/transaction-service/Dockerfile
+    container_name: transaction-service-green
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3003
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - SMS_SERVICE_HOST=sms-service-green
+      - WHATSAPP_SERVICE_HOST=whatsapp-service-green
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      service.name: "transaction-service"
+      service.version: "2.0.0"
+      deployment.color: "green"
+
+  # ── GREEN: Notification Aggregator v2 ──
+  notification-aggregator-green:
+    build:
+      context: .
+      dockerfile: services/notification-aggregator/Dockerfile
+    container_name: notification-aggregator-green
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3004
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    labels:
+      service.name: "notification-aggregator"
+      service.version: "2.0.0"
+      deployment.color: "green"

@@ -1,0 +1,370 @@
+# ═══════════════════════════════════════════════════════════════════
+# ELK Microservices Architecture - Docker Compose
+# Production-grade multi-container setup with ELK, APM, Redis, APISIX
+# ═══════════════════════════════════════════════════════════════════
+
+services:
+
+  # ──────────────────────────────────────────
+  # ELASTICSEARCH — Search & Analytics Engine
+  # ──────────────────────────────────────────
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
+    container_name: elasticsearch
+    environment:
+      - node.name=es-node-1
+      - cluster.name=elk-demo-cluster
+      - discovery.type=single-node
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-changeme}
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - ES_JAVA_OPTS=${ES_JAVA_OPTS:--Xms512m -Xmx512m}
+      - bootstrap.memory_lock=true
+      - xpack.license.self_generated.type=basic
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    networks:
+      - elk-network
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\":\"green\"\\|\"status\":\"yellow\"'" ]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  # ──────────────────────────────
+  # KIBANA — Visualization & UI
+  # ──────────────────────────────
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.12.0
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${ELASTIC_PASSWORD:-changeme}
+      - xpack.security.enabled=false
+      - xpack.encryptedSavedObjects.encryptionKey=something-at-least-32-characters!!
+    ports:
+      - "5601:5601"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -s http://localhost:5601/api/status | grep -q 'available'" ]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+  # ────────────────────────────────────────
+  # LOGSTASH — Log Processing Pipeline
+  # ────────────────────────────────────────
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.12.0
+    container_name: logstash
+    volumes:
+      - ./elk/logstash/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - ./elk/logstash/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
+    environment:
+      - LS_JAVA_OPTS=-Xms256m -Xmx256m
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+    ports:
+      - "5000:5000/tcp"
+      - "5044:5044"
+      - "9600:9600"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -s http://localhost:9600/_node/stats | grep -q 'host'" ]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # ─────────────────────────────────
+  # APM SERVER — Application Monitoring
+  # ─────────────────────────────────
+  apm-server:
+    image: docker.elastic.co/apm/apm-server:8.12.0
+    container_name: apm-server
+    volumes:
+      - ./elk/apm/apm-server.yml:/usr/share/apm-server/apm-server.yml:ro
+    ports:
+      - "8200:8200"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      kibana:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -s http://localhost:8200/ | grep -q 'publish_ready'" ]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ──────────────────────────
+  # REDIS — Cache & Rate Limiting
+  # ──────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - elk-network
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+
+  # ────────────────────────────────
+  # APISIX — API Gateway
+  # ────────────────────────────────
+  apisix:
+    image: apache/apisix:3.8.0-debian
+    container_name: apisix
+    volumes:
+      - ./gateway/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
+      - ./gateway/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    ports:
+      - "9080:9080"
+      - "9443:9443"
+      - "9180:9180"
+    networks:
+      - elk-network
+    depends_on:
+      - sms-service
+      - whatsapp-service
+      - transaction-service
+      - notification-aggregator
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -s http://localhost:9080/apisix/status || exit 1" ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ────────────────────────────────
+  # KEYCLOAK — Identity & Auth
+  # ────────────────────────────────
+  keycloak:
+    image: quay.io/keycloak/keycloak:23.0
+    container_name: keycloak
+    environment:
+      - KEYCLOAK_ADMIN=${KEYCLOAK_ADMIN:-admin}
+      - KEYCLOAK_ADMIN_PASSWORD=${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      - KC_LOG_LEVEL=info
+      - KC_LOG=console
+      - KC_HEALTH_ENABLED=true
+    command: start-dev
+    ports:
+      - "8180:8080"
+    networks:
+      - elk-network
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "exec 3<>/dev/tcp/127.0.0.1/8080; echo -e 'GET /health/ready HTTP/1.1\r
+
+            Host: localhost\r
+
+            Connection: close\r
+
+            \r
+
+            ' >&3; cat <&3 | grep -q '200\\|UP'"
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 15
+      start_period: 120s
+
+  # ──────────────────────────────────
+  # FILEBEAT — Log Shipper for APISIX & Keycloak
+  # ──────────────────────────────────
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.12.0
+    container_name: filebeat
+    user: root
+    volumes:
+      - ./elk/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  # ═══════════════════════════════════
+  #   MICROSERVICES
+  # ═══════════════════════════════════
+
+  sms-service:
+    build:
+      context: .
+      dockerfile: services/sms-service/Dockerfile
+    container_name: sms-service
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3001
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    ports:
+      - "3001:3001"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      co.elastic.logs/enabled: "true"
+      co.elastic.logs/module: "nodejs"
+      service.name: "sms-service"
+      service.version: "${SMS_SERVICE_VERSION:-1.0.0}"
+      deployment.color: "blue"
+
+  whatsapp-service:
+    build:
+      context: .
+      dockerfile: services/whatsapp-service/Dockerfile
+    container_name: whatsapp-service
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3002
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    ports:
+      - "3002:3002"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      co.elastic.logs/enabled: "true"
+      co.elastic.logs/module: "nodejs"
+      service.name: "whatsapp-service"
+      service.version: "${WHATSAPP_SERVICE_VERSION:-1.0.0}"
+      deployment.color: "blue"
+
+  transaction-service:
+    build:
+      context: .
+      dockerfile: services/transaction-service/Dockerfile
+    container_name: transaction-service
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3003
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - SMS_SERVICE_HOST=sms-service
+      - WHATSAPP_SERVICE_HOST=whatsapp-service
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    ports:
+      - "3003:3003"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      sms-service:
+        condition: service_started
+      whatsapp-service:
+        condition: service_started
+    labels:
+      co.elastic.logs/enabled: "true"
+      co.elastic.logs/module: "nodejs"
+      service.name: "transaction-service"
+      service.version: "${TRANSACTION_SERVICE_VERSION:-1.0.0}"
+      deployment.color: "blue"
+
+  notification-aggregator:
+    build:
+      context: .
+      dockerfile: services/notification-aggregator/Dockerfile
+    container_name: notification-aggregator
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - PORT=3004
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      - APM_SERVER_URL=${APM_SERVER_URL:-http://apm-server:8200}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    ports:
+      - "3004:3004"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    labels:
+      co.elastic.logs/enabled: "true"
+      co.elastic.logs/module: "nodejs"
+      service.name: "notification-aggregator"
+      service.version: "${NOTIFICATION_AGGREGATOR_VERSION:-1.0.0}"
+      deployment.color: "blue"
+
+  # ──────────────────────────────
+  # FRONTEND — Next.js Dashboard
+  # ──────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: frontend
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+    ports:
+      - "3000:3000"
+    networks:
+      - elk-network
+    depends_on:
+      - apisix
+
+# ═══════════════════════════════
+#   VOLUMES & NETWORKS
+# ═══════════════════════════════
+volumes:
+  es-data:
+    driver: local
+  redis-data:
+    driver: local
+
+networks:
+  elk-network:
+    driver: bridge
+    name: elk-network
